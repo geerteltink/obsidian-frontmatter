@@ -1,6 +1,6 @@
 {
   "name": "obsidian-frontmatter",
-  "version": "0.17.10",
+  "version": "0.17.11",
   "description": "Obsidian Front Matter",
   "main": "main.js",
   "scripts": {
@@ -19,8 +19,8 @@
     "@typescript-eslint/parser": "^8.74.0",
     "builtin-modules": "^5.5.0",
     "esbuild": "^0.28.2",
-    "eslint": "^10.15.0",
-    "globals": "^17.14.0",
+    "eslint": "^10.16.0",
+    "globals": "^17.15.0",
     "obsidian": "^1.14.4",
     "tslib": "^2.9.1",
     "typescript": "^6.0.3",
