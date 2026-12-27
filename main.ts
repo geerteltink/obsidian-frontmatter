@@ -1,3 +1,5 @@
+import { blake3 } from "@noble/hashes/blake3.js";
+import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import { EventRef, Notice, Plugin, TAbstractFile, TFile } from "obsidian";
 
 export default class FrontMatterPlugin extends Plugin {
@@ -47,7 +49,7 @@ export default class FrontMatterPlugin extends Plugin {
       /^id:[ \t]*["']?[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}["']?[ \t]*$/im.test(
         header,
       );
-    const hash = await sha(body.trim());
+    const hash = hashContent(body.trim());
     if (body.length === 0 || (header.includes(hash) && hasUuidId)) {
       return { status: "ignored" };
     }
@@ -141,12 +143,6 @@ function formatTimestamp(input: number): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
-async function sha(content: string) {
-  const msgBuffer = new TextEncoder().encode(content); // encode as UTF-8
-  const hashBuffer = await crypto.subtle.digest("SHA-1", msgBuffer); // hash the message
-  const hashArray = Array.from(new Uint8Array(hashBuffer)); // convert ArrayBuffer to Array
-  const hashHex = hashArray
-    .map((b) => ("00" + b.toString(16)).slice(-2))
-    .join(""); // convert bytes to hex string
-  return hashHex;
+function hashContent(content: string): string {
+  return bytesToHex(blake3(utf8ToBytes(content)));
 }
