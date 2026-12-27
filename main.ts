@@ -1,11 +1,22 @@
 import { blake3 } from "@noble/hashes/blake3.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
-import { EventRef, Notice, Plugin, TAbstractFile, TFile } from "obsidian";
+import { Notice, Plugin, TAbstractFile, TFile, parseYaml } from "obsidian";
+
+type FileChangeResult =
+  | { status: "ok" }
+  | { status: "error"; error: unknown }
+  | { status: "ignored" };
+
+const IGNORED_FOLDERS = [
+  ".git",
+  ".obsidian",
+  "archive",
+  "assets",
+  "templates",
+];
 
 export default class FrontMatterPlugin extends Plugin {
-  private eventRefs: EventRef[] = [];
-
-  async onload() {
+  onload() {
     // As a part of Obsidian's vault initialization process, it will call create for every file.
     // We need to wait for the workspace to be ready first.
     // https://docs.obsidian.md/Plugins/Guides/Optimizing+plugin+load+time
@@ -14,57 +25,44 @@ export default class FrontMatterPlugin extends Plugin {
     });
   }
 
-  onunload() {
-    for (const eventRef of this.eventRefs) {
-      this.app.workspace.offref(eventRef);
-    }
-  }
-
   registerEvents() {
-    const createRef = this.app.vault.on("create", (file: TAbstractFile) =>
-      this.handleFileChange(file),
+    this.registerEvent(
+      this.app.vault.on("create", (file: TAbstractFile) =>
+        this.handleFileChange(file),
+      ),
     );
-    this.registerEvent(createRef);
-    this.eventRefs.push(createRef);
 
-    const modifyRef = this.app.vault.on("modify", (file: TAbstractFile) =>
-      this.handleFileChange(file),
+    this.registerEvent(
+      this.app.vault.on("modify", (file: TAbstractFile) =>
+        this.handleFileChange(file),
+      ),
     );
-    this.registerEvent(modifyRef);
-    this.eventRefs.push(modifyRef);
   }
 
-  async handleFileChange(
-    file: TAbstractFile,
-  ): Promise<
-    { status: "ok" } | { status: "error"; error: any } | { status: "ignored" }
-  > {
-    if (!isTFile(file) || ignoreFile(file)) {
-      return { status: "ignored" };
-    }
-
-    const fileContent = await this.app.vault.cachedRead(file);
-    const { header, body } = splitFrontMatter(fileContent);
-    const hasUuidId =
-      /^id:[ \t]*["']?[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}["']?[ \t]*$/im.test(
-        header,
-      );
-    const hash = hashContent(body.trim());
-    if (body.length === 0 || (header.includes(hash) && hasUuidId)) {
+  async handleFileChange(file: TAbstractFile): Promise<FileChangeResult> {
+    if (!(file instanceof TFile) || ignoreFile(file)) {
       return { status: "ignored" };
     }
 
     try {
+      const fileContent = await this.app.vault.cachedRead(file);
+      const { yaml, body } = splitFrontMatter(fileContent);
+      const trimmedBody = body.trim();
+      if (trimmedBody.length === 0) {
+        return { status: "ignored" };
+      }
+
+      const hash = hashContent(trimmedBody);
+      if (yaml !== null && isFrontMatterUpToDate(parseYaml(yaml), hash)) {
+        return { status: "ignored" };
+      }
+
       await this.app.fileManager.processFrontMatter(file, (frontmatter) => {
         const ctime = formatTimestamp(file.stat.ctime);
         const mtime = formatTimestamp(file.stat.mtime);
 
         if (!frontmatter["id"]) {
           frontmatter["id"] = crypto.randomUUID();
-        }
-
-        if (!frontmatter["hash"]) {
-          frontmatter["hash"] = hash;
         }
 
         if (!frontmatter["created"]) {
@@ -75,74 +73,103 @@ export default class FrontMatterPlugin extends Plugin {
           frontmatter["modified"] = mtime;
         }
 
-        if (frontmatter["hash"] !== hash) {
+        if (!frontmatter["hash"]) {
+          frontmatter["hash"] = hash;
+        } else if (frontmatter["hash"] !== hash) {
           frontmatter["hash"] = hash;
           frontmatter["modified"] = mtime;
         }
       });
-    } catch (e: any) {
-      if (e?.name === "YAMLParseError") {
-        const errorMessage = `Timestamp failed to update because of malformed frontmatter on this file : ${file.path} ${e.message}`;
+    } catch (e: unknown) {
+      if (isYamlParseError(e)) {
+        const errorMessage = `Timestamp failed to update because of malformed frontmatter on this file: ${file.path} ${getErrorMessage(e)}`;
         new Notice(errorMessage, 4000);
         console.error(errorMessage);
-        return {
-          status: "error",
-          error: e,
-        };
+      } else {
+        console.error(`Failed to update frontmatter for ${file.path}`, e);
       }
+      return {
+        status: "error",
+        error: e,
+      };
     }
 
     return { status: "ok" };
   }
 }
 
-function isTFile(value: TAbstractFile): value is TFile {
-  return "stat" in value;
-}
-
-function splitFrontMatter(content: string): {
-  header: string;
+export function splitFrontMatter(content: string): {
+  yaml: string | null;
   body: string;
 } {
-  const match = content.match(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/);
+  const match = content.match(/^---\r?\n(?:([\s\S]*?)\r?\n)?---(?:\r?\n|$)/);
   if (!match) {
-    return { header: "", body: content };
+    return { yaml: null, body: content };
   }
 
-  const trailingNewlineLength = match[0].endsWith("\r\n")
-    ? 2
-    : match[0].endsWith("\n")
-      ? 1
-      : 0;
   return {
-    header: match[0].slice(0, -trailingNewlineLength),
+    yaml: match[1] ?? "",
     body: content.slice(match[0].length),
   };
 }
 
-function ignoreFile(file: TFile): boolean {
-  if (
-    file.extension !== "md" ||
-    file.parent?.path === "/" ||
-    file.parent?.path.startsWith(".git") ||
-    file.parent?.path.startsWith(".obsidian") ||
-    file.parent?.path.startsWith("archive") ||
-    file.parent?.path.startsWith("assets") ||
-    file.parent?.path.startsWith("templates")
-  ) {
-    return true;
+export function isFrontMatterUpToDate(parsed: unknown, hash: string): boolean {
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return false;
   }
 
-  return false;
+  const frontmatter = parsed as Record<string, unknown>;
+  return (
+    Boolean(frontmatter["id"]) &&
+    frontmatter["hash"] === hash &&
+    Boolean(frontmatter["created"]) &&
+    Boolean(frontmatter["modified"])
+  );
 }
 
-function formatTimestamp(input: number): string {
+export function isYamlParseError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "name" in error &&
+    error.name === "YAMLParseError"
+  );
+}
+
+export function getErrorMessage(error: unknown): string {
+  if (error instanceof Error) {
+    return error.message;
+  }
+  if (
+    typeof error === "object" &&
+    error !== null &&
+    "message" in error &&
+    typeof error.message === "string"
+  ) {
+    return error.message;
+  }
+  return String(error);
+}
+
+export function ignoreFile(file: TFile): boolean {
+  const parentPath = file.parent?.path;
+  return (
+    file.extension !== "md" ||
+    parentPath === "/" ||
+    (parentPath !== undefined &&
+      IGNORED_FOLDERS.some(
+        (folder) => parentPath === folder || parentPath.startsWith(`${folder}/`),
+      ))
+  );
+}
+
+export function formatTimestamp(input: number): string {
   const date = new Date(input);
   const pad = (value: number) => (value < 10 ? `0${value}` : String(value));
 
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
-function hashContent(content: string): string {
+export function hashContent(content: string): string {
   return bytesToHex(blake3(utf8ToBytes(content)));
 }
