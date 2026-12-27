@@ -74,7 +74,7 @@ export default class FrontMatterPlugin extends Plugin {
         }
 
         const existingHash = frontmatter["hash"];
-        if (!existingHash || isSha1Hash(existingHash)) {
+        if (!isBlake3Hash(existingHash)) {
           frontmatter["hash"] = hash;
         } else if (existingHash !== hash) {
           frontmatter["hash"] = hash;
@@ -171,8 +171,11 @@ export function formatTimestamp(input: number): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
-export function isSha1Hash(value: unknown): boolean {
-  return typeof value === "string" && /^[0-9a-f]{40}$/i.test(value);
+/**
+ * Returns `true` when `value` is a 64-character ASCII hex BLAKE3 digest.
+ */
+export function isBlake3Hash(value: unknown): value is string {
+  return typeof value === "string" && /^[0-9a-f]{64}$/i.test(value);
 }
 
 export function hashContent(content: string): string {

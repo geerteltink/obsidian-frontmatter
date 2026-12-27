@@ -6,8 +6,8 @@ import FrontMatterPlugin, {
   getErrorMessage,
   hashContent,
   ignoreFile,
+  isBlake3Hash,
   isFrontMatterUpToDate,
-  isSha1Hash,
   isYamlParseError,
   splitFrontMatter,
 } from "../main";
@@ -102,18 +102,21 @@ describe("hashContent", () => {
   });
 });
 
-describe("isSha1Hash", () => {
-  it("matches 40-char hexadecimal SHA-1 strings", () => {
-    assert.equal(isSha1Hash("aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d"), true);
-    assert.equal(isSha1Hash("AAF4C61DDCC5E8A2DABEDE0F3B482CD9AEA9434D"), true);
+describe("isBlake3Hash", () => {
+  it("matches 64-char ASCII hexadecimal BLAKE3 strings", () => {
+    const digest = hashContent("hello");
+    assert.equal(isBlake3Hash(digest), true);
+    assert.equal(isBlake3Hash(digest.toUpperCase()), true);
   });
 
-  it("rejects BLAKE3 hashes, wrong lengths, non-hex strings, and non-strings", () => {
-    assert.equal(isSha1Hash(hashContent("hello")), false);
-    assert.equal(isSha1Hash("aaf4c61d"), false);
-    assert.equal(isSha1Hash("z".repeat(40)), false);
-    assert.equal(isSha1Hash(123), false);
-    assert.equal(isSha1Hash(undefined), false);
+  it("rejects SHA-1 hashes, wrong lengths, non-hex strings, and non-strings", () => {
+    assert.equal(isBlake3Hash("aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d"), false);
+    assert.equal(isBlake3Hash("aaf4c61d"), false);
+    assert.equal(isBlake3Hash("a".repeat(63)), false);
+    assert.equal(isBlake3Hash("a".repeat(65)), false);
+    assert.equal(isBlake3Hash("z".repeat(64)), false);
+    assert.equal(isBlake3Hash(123), false);
+    assert.equal(isBlake3Hash(undefined), false);
   });
 });
 
