@@ -73,9 +73,10 @@ export default class FrontMatterPlugin extends Plugin {
           frontmatter["modified"] = mtime;
         }
 
-        if (!frontmatter["hash"]) {
+        const existingHash = frontmatter["hash"];
+        if (!existingHash || isSha1Hash(existingHash)) {
           frontmatter["hash"] = hash;
-        } else if (frontmatter["hash"] !== hash) {
+        } else if (existingHash !== hash) {
           frontmatter["hash"] = hash;
           frontmatter["modified"] = mtime;
         }
@@ -168,6 +169,10 @@ export function formatTimestamp(input: number): string {
   const pad = (value: number) => (value < 10 ? `0${value}` : String(value));
 
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+export function isSha1Hash(value: unknown): boolean {
+  return typeof value === "string" && /^[0-9a-f]{40}$/i.test(value);
 }
 
 export function hashContent(content: string): string {

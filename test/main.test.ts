@@ -7,6 +7,7 @@ import FrontMatterPlugin, {
   hashContent,
   ignoreFile,
   isFrontMatterUpToDate,
+  isSha1Hash,
   isYamlParseError,
   splitFrontMatter,
 } from "../main";
@@ -98,6 +99,21 @@ describe("hashContent", () => {
     const second = hashContent("café 🚀");
     assert.equal(first, second);
     assert.match(first, /^[0-9a-f]{64}$/);
+  });
+});
+
+describe("isSha1Hash", () => {
+  it("matches 40-char hexadecimal SHA-1 strings", () => {
+    assert.equal(isSha1Hash("aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d"), true);
+    assert.equal(isSha1Hash("AAF4C61DDCC5E8A2DABEDE0F3B482CD9AEA9434D"), true);
+  });
+
+  it("rejects BLAKE3 hashes, wrong lengths, non-hex strings, and non-strings", () => {
+    assert.equal(isSha1Hash(hashContent("hello")), false);
+    assert.equal(isSha1Hash("aaf4c61d"), false);
+    assert.equal(isSha1Hash("z".repeat(40)), false);
+    assert.equal(isSha1Hash(123), false);
+    assert.equal(isSha1Hash(undefined), false);
   });
 });
 
@@ -366,6 +382,65 @@ describe("FrontMatterPlugin", () => {
     assert.deepEqual(result, { status: "ok" });
     assert.equal(mock.frontmatter["created"], "2026-05-01T09:00");
     assert.equal(mock.frontmatter["modified"], "2026-05-02T10:00");
+  });
+
+  it("adds BLAKE3 hash without updating modified when hash is missing", async () => {
+    const newHash = hashContent("Hello world");
+    const mtime = new Date(2026, 6, 15, 16, 45).getTime();
+    const mock = createMockApp({
+      content: [
+        "---",
+        "id: custom-id-1",
+        "created: 2026-01-01T10:00",
+        "modified: 2026-01-02T11:00",
+        "---",
+        "Hello world",
+      ].join("\n"),
+      frontmatter: {
+        id: "custom-id-1",
+        created: "2026-01-01T10:00",
+        modified: "2026-01-02T11:00",
+      },
+    });
+    const plugin = createPlugin(mock.app);
+
+    const result = await plugin.handleFileChange(
+      new TFile("notes/no-hash.md", { ctime: 0, mtime }) as never,
+    );
+    assert.deepEqual(result, { status: "ok" });
+    assert.equal(mock.frontmatter["hash"], newHash);
+    assert.equal(mock.frontmatter["modified"], "2026-01-02T11:00");
+  });
+
+  it("migrates a SHA-1 hash to BLAKE3 without updating modified", async () => {
+    const sha1Hash = "0a4d55a8d778e5022fab701977c5d840bbc486d0";
+    const blake3Hash = hashContent("Hello world");
+    const mtime = new Date(2026, 6, 15, 16, 45).getTime();
+    const mock = createMockApp({
+      content: [
+        "---",
+        "id: custom-id-1",
+        `hash: ${sha1Hash}`,
+        "created: 2026-01-01T10:00",
+        "modified: 2026-01-02T11:00",
+        "---",
+        "Hello world",
+      ].join("\n"),
+      frontmatter: {
+        id: "custom-id-1",
+        hash: sha1Hash,
+        created: "2026-01-01T10:00",
+        modified: "2026-01-02T11:00",
+      },
+    });
+    const plugin = createPlugin(mock.app);
+
+    const result = await plugin.handleFileChange(
+      new TFile("notes/sha1.md", { ctime: 0, mtime }) as never,
+    );
+    assert.deepEqual(result, { status: "ok" });
+    assert.equal(mock.frontmatter["hash"], blake3Hash);
+    assert.equal(mock.frontmatter["modified"], "2026-01-02T11:00");
   });
 
   it("updates hash and modified when body content changes", async () => {
