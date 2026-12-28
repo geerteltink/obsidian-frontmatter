@@ -9,6 +9,7 @@ import FrontMatterPlugin, {
   isBlake3Hash,
   isFrontMatterUpToDate,
   isYamlParseError,
+  normalizeBody,
   splitFrontMatter,
 } from "../main";
 import {
@@ -147,15 +148,64 @@ describe("splitFrontMatter", () => {
     });
   });
 
-  it("returns null yaml when frontmatter is absent or unclosed", () => {
+  it("returns null yaml when frontmatter is absent", () => {
     assert.deepEqual(splitFrontMatter("Just body"), {
       yaml: null,
       body: "Just body",
     });
-    assert.deepEqual(splitFrontMatter("---\nunclosed"), {
+    assert.deepEqual(splitFrontMatter("\uFEFFJust body"), {
       yaml: null,
-      body: "---\nunclosed",
+      body: "Just body",
     });
+  });
+
+  it("strips a leading UTF-8 BOM and drops one newline after closing ---", () => {
+    assert.deepEqual(splitFrontMatter("\uFEFF---\nid: 1\n---\n\n# Title\n"), {
+      yaml: "id: 1",
+      body: "# Title\n",
+    });
+    assert.deepEqual(splitFrontMatter("---\nid: 1\n---\n\n\n# Title\n"), {
+      yaml: "id: 1",
+      body: "\n# Title\n",
+    });
+    assert.deepEqual(splitFrontMatter("---\r\nid: 1\r\n---\r\n\r\n# Title\r\n"), {
+      yaml: "id: 1",
+      body: "# Title\r\n",
+    });
+  });
+
+  it("throws when frontmatter has no closing delimiter", () => {
+    assert.throws(
+      () => splitFrontMatter("---\nid: 1\n"),
+      /frontmatter has no closing delimiter/,
+    );
+    assert.throws(
+      () => splitFrontMatter("---\nunclosed"),
+      /frontmatter has no closing delimiter/,
+    );
+    assert.throws(
+      () => splitFrontMatter("\uFEFF---\nid: 1\n"),
+      /frontmatter has no closing delimiter/,
+    );
+  });
+});
+
+describe("normalizeBody", () => {
+  it("converts CRLF to LF, strips trailing newlines, and appends a single trailing LF", () => {
+    assert.equal(
+      normalizeBody("# Title\r\nLine 1\r\n\r\n"),
+      "# Title\nLine 1\n",
+    );
+    assert.equal(normalizeBody("# Title"), "# Title\n");
+  });
+
+  it("returns empty string for newline-only bodies", () => {
+    assert.equal(normalizeBody("\n\n"), "");
+    assert.equal(normalizeBody("\r\n\r\n"), "");
+  });
+
+  it("preserves leading newlines", () => {
+    assert.equal(normalizeBody("\n# Title\n"), "\n# Title\n");
   });
 });
 
@@ -188,6 +238,10 @@ describe("isFrontMatterUpToDate", () => {
     assert.equal(isFrontMatterUpToDate({ ...base, id: "" }, hash), false);
     assert.equal(isFrontMatterUpToDate({ ...base, created: "" }, hash), false);
     assert.equal(isFrontMatterUpToDate({ ...base, modified: "" }, hash), false);
+    assert.equal(
+      isFrontMatterUpToDate({ ...base, updated: "2026-01-03T12:00" }, hash),
+      false,
+    );
     assert.equal(isFrontMatterUpToDate(null, hash), false);
     assert.equal(isFrontMatterUpToDate([], hash), false);
     assert.equal(isFrontMatterUpToDate("str", hash), false);
@@ -309,13 +363,13 @@ describe("FrontMatterPlugin", () => {
     assert.deepEqual(result, { status: "ok" });
     assert.equal(mock.getProcessFrontMatterCalls(), 1);
     assert.match(String(mock.frontmatter["id"]), /^[0-9a-f-]{36}$/);
-    assert.equal(mock.frontmatter["hash"], hashContent("Hello world"));
+    assert.equal(mock.frontmatter["hash"], hashContent("Hello world\n"));
     assert.equal(mock.frontmatter["created"], "2026-03-10T08:05");
     assert.equal(mock.frontmatter["modified"], "2026-03-11T14:30");
   });
 
   it("skips updates when frontmatter is already up to date (even with non-v4 id)", async () => {
-    const hash = hashContent("Hello world");
+    const hash = hashContent("Hello world\n");
     const mock = createMockApp({
       content: [
         "---",
@@ -337,7 +391,7 @@ describe("FrontMatterPlugin", () => {
   });
 
   it("does not skip when hash only appears in another field", async () => {
-    const hash = hashContent("Hello world");
+    const hash = hashContent("Hello world\n");
     const mock = createMockApp({
       content: [
         "---",
@@ -365,7 +419,7 @@ describe("FrontMatterPlugin", () => {
   });
 
   it("backfills missing timestamps even if id and hash already match", async () => {
-    const hash = hashContent("Hello world");
+    const hash = hashContent("Hello world\n");
     const ctime = new Date(2026, 4, 1, 9, 0).getTime();
     const mtime = new Date(2026, 4, 2, 10, 0).getTime();
     const mock = createMockApp({
@@ -388,7 +442,7 @@ describe("FrontMatterPlugin", () => {
   });
 
   it("adds BLAKE3 hash without updating modified when hash is missing", async () => {
-    const newHash = hashContent("Hello world");
+    const newHash = hashContent("Hello world\n");
     const mtime = new Date(2026, 6, 15, 16, 45).getTime();
     const mock = createMockApp({
       content: [
@@ -417,7 +471,7 @@ describe("FrontMatterPlugin", () => {
 
   it("migrates a SHA-1 hash to BLAKE3 without updating modified", async () => {
     const sha1Hash = "0a4d55a8d778e5022fab701977c5d840bbc486d0";
-    const blake3Hash = hashContent("Hello world");
+    const blake3Hash = hashContent("Hello world\n");
     const mtime = new Date(2026, 6, 15, 16, 45).getTime();
     const mock = createMockApp({
       content: [
@@ -446,9 +500,102 @@ describe("FrontMatterPlugin", () => {
     assert.equal(mock.frontmatter["modified"], "2026-01-02T11:00");
   });
 
+  it("lowercases a matching uppercase BLAKE3 hash without updating modified", async () => {
+    const hash = hashContent("Hello world\n");
+    const upperHash = hash.toUpperCase();
+    const mtime = new Date(2026, 6, 15, 16, 45).getTime();
+    const mock = createMockApp({
+      content: [
+        "---",
+        "id: custom-id-1",
+        `hash: ${upperHash}`,
+        "created: 2026-01-01T10:00",
+        "modified: 2026-01-02T11:00",
+        "---",
+        "Hello world",
+      ].join("\n"),
+      frontmatter: {
+        id: "custom-id-1",
+        hash: upperHash,
+        created: "2026-01-01T10:00",
+        modified: "2026-01-02T11:00",
+      },
+    });
+    const plugin = createPlugin(mock.app);
+
+    const result = await plugin.handleFileChange(
+      new TFile("notes/upper-hash.md", { ctime: 0, mtime }) as never,
+    );
+    assert.deepEqual(result, { status: "ok" });
+    assert.equal(mock.frontmatter["hash"], hash);
+    assert.equal(mock.frontmatter["modified"], "2026-01-02T11:00");
+  });
+
+  it("moves updated to modified and deletes updated when modified is missing", async () => {
+    const hash = hashContent("Hello world\n");
+    const mtime = new Date(2026, 6, 15, 16, 45).getTime();
+    const mock = createMockApp({
+      content: [
+        "---",
+        "id: custom-id-1",
+        `hash: ${hash}`,
+        "created: 2026-01-01T10:00",
+        "updated: 2026-01-03T12:00",
+        "---",
+        "Hello world",
+      ].join("\n"),
+      frontmatter: {
+        id: "custom-id-1",
+        hash,
+        created: "2026-01-01T10:00",
+        updated: "2026-01-03T12:00",
+      },
+    });
+    const plugin = createPlugin(mock.app);
+
+    const result = await plugin.handleFileChange(
+      new TFile("notes/updated-only.md", { ctime: 0, mtime }) as never,
+    );
+    assert.deepEqual(result, { status: "ok" });
+    assert.equal(mock.frontmatter["modified"], "2026-01-03T12:00");
+    assert.equal("updated" in mock.frontmatter, false);
+  });
+
+  it("deletes leftover updated without overwriting existing modified", async () => {
+    const hash = hashContent("Hello world\n");
+    const mtime = new Date(2026, 6, 15, 16, 45).getTime();
+    const mock = createMockApp({
+      content: [
+        "---",
+        "id: custom-id-1",
+        `hash: ${hash}`,
+        "created: 2026-01-01T10:00",
+        "modified: 2026-01-02T11:00",
+        "updated: 2026-01-03T12:00",
+        "---",
+        "Hello world",
+      ].join("\n"),
+      frontmatter: {
+        id: "custom-id-1",
+        hash,
+        created: "2026-01-01T10:00",
+        modified: "2026-01-02T11:00",
+        updated: "2026-01-03T12:00",
+      },
+    });
+    const plugin = createPlugin(mock.app);
+
+    const result = await plugin.handleFileChange(
+      new TFile("notes/both-ts.md", { ctime: 0, mtime }) as never,
+    );
+    assert.deepEqual(result, { status: "ok" });
+    assert.equal(mock.frontmatter["modified"], "2026-01-02T11:00");
+    assert.equal("updated" in mock.frontmatter, false);
+  });
+
   it("updates hash and modified when body content changes", async () => {
-    const oldHash = hashContent("Old content");
-    const newHash = hashContent("New content");
+    const oldHash = hashContent("Old content\n");
+    const newHash = hashContent("New content\n");
     const mtime = new Date(2026, 6, 15, 16, 45).getTime();
     const mock = createMockApp({
       content: [
@@ -477,6 +624,26 @@ describe("FrontMatterPlugin", () => {
     assert.equal(mock.frontmatter["created"], "2026-01-01T10:00");
     assert.equal(mock.frontmatter["hash"], newHash);
     assert.equal(mock.frontmatter["modified"], "2026-07-15T16:45");
+  });
+
+  it("returns error without calling processFrontMatter on unclosed frontmatter", async () => {
+    const mock = createMockApp({
+      content: "---\nid: 1\n",
+    });
+    const plugin = createPlugin(mock.app);
+    const originalConsoleError = console.error;
+    console.error = () => {};
+
+    try {
+      const result = await plugin.handleFileChange(
+        new TFile("notes/unclosed.md") as never,
+      );
+      assert.equal(result.status, "error");
+      assert.equal(mock.getProcessFrontMatterCalls(), 0);
+      assert.equal(notices.length, 0);
+    } finally {
+      console.error = originalConsoleError;
+    }
   });
 
   it("shows a Notice and returns error on malformed YAML", async () => {

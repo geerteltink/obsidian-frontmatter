@@ -47,12 +47,11 @@ export default class FrontMatterPlugin extends Plugin {
     try {
       const fileContent = await this.app.vault.cachedRead(file);
       const { yaml, body } = splitFrontMatter(fileContent);
-      const trimmedBody = body.trim();
-      if (trimmedBody.length === 0) {
+      if (body.trim().length === 0) {
         return { status: "ignored" };
       }
 
-      const hash = hashContent(trimmedBody);
+      const hash = hashContent(normalizeBody(body));
       if (yaml !== null && isFrontMatterUpToDate(parseYaml(yaml), hash)) {
         return { status: "ignored" };
       }
@@ -70,15 +69,18 @@ export default class FrontMatterPlugin extends Plugin {
         }
 
         if (!frontmatter["modified"]) {
-          frontmatter["modified"] = mtime;
+          frontmatter["modified"] = frontmatter["updated"] || mtime;
         }
+        delete frontmatter["updated"];
 
         const existingHash = frontmatter["hash"];
         if (!isBlake3Hash(existingHash)) {
           frontmatter["hash"] = hash;
-        } else if (existingHash !== hash) {
+        } else if (existingHash.toLowerCase() !== hash) {
           frontmatter["hash"] = hash;
           frontmatter["modified"] = mtime;
+        } else if (existingHash !== hash) {
+          frontmatter["hash"] = hash;
         }
       });
     } catch (e: unknown) {
@@ -103,15 +105,32 @@ export function splitFrontMatter(content: string): {
   yaml: string | null;
   body: string;
 } {
-  const match = content.match(/^---\r?\n(?:([\s\S]*?)\r?\n)?---(?:\r?\n|$)/);
+  const withoutBom = content.startsWith("\uFEFF") ? content.slice(1) : content;
+  const match = withoutBom.match(/^---\r?\n(?:([\s\S]*?)\r?\n)?---(?:\r?\n|$)/);
   if (!match) {
-    return { yaml: null, body: content };
+    if (/^---(?:\r?\n|$)/.test(withoutBom)) {
+      throw new Error("frontmatter has no closing delimiter");
+    }
+    return { yaml: null, body: withoutBom };
+  }
+
+  let body = withoutBom.slice(match[0].length);
+  if (body.startsWith("\r\n")) {
+    body = body.slice(2);
+  } else if (body.startsWith("\n")) {
+    body = body.slice(1);
   }
 
   return {
     yaml: match[1] ?? "",
-    body: content.slice(match[0].length),
+    body,
   };
+}
+
+export function normalizeBody(body: string): string {
+  const lf = body.replace(/\r\n/g, "\n");
+  const trimmed = lf.replace(/\n+$/, "");
+  return trimmed.length === 0 ? "" : `${trimmed}\n`;
 }
 
 export function isFrontMatterUpToDate(parsed: unknown, hash: string): boolean {
@@ -124,7 +143,8 @@ export function isFrontMatterUpToDate(parsed: unknown, hash: string): boolean {
     Boolean(frontmatter["id"]) &&
     frontmatter["hash"] === hash &&
     Boolean(frontmatter["created"]) &&
-    Boolean(frontmatter["modified"])
+    Boolean(frontmatter["modified"]) &&
+    !("updated" in frontmatter)
   );
 }
 
